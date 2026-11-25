@@ -23,4 +23,5 @@ COPY --from=build /app/publish .
 # En .NET 8/10, los contenedores escuchan por defecto en el puerto 8080.
 ENV ASPNETCORE_HTTP_PORTS=8080
 
+USER $APP_UID
 ENTRYPOINT ["dotnet", "Omro.Api.dll"]
