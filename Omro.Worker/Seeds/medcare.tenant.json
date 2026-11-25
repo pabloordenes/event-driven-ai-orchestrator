@@ -19,7 +19,8 @@
     "issuer": "omro-orchestrator",
     "audience": "medcareos-api",
     "role": "omro_service",
-    "signingKeyRef": "default"
+    "signingKeyRef": "default",
+    "signingKeyKid": "omro-medcare-v1"
   },
   "maxPayloadBytes": 65536,
   "egressTimeoutSeconds": 15,

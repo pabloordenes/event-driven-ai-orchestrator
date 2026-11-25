@@ -102,12 +102,9 @@ public sealed class TenantAuthSigner : ITenantAuthSigner, IDisposable
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
 
-        var credentials = signer.Credentials;
-        if (keyId is not null)
-        {
-            var keyedSecurityKey = new RsaSecurityKey(signer.Rsa) { KeyId = keyId };
-            credentials = new SigningCredentials(keyedSecurityKey, SecurityAlgorithms.RsaSha256);
-        }
+        var effectiveKeyId = keyId ?? $"sha256-{pemFingerprint[..16]}";
+        var keyedSecurityKey = new RsaSecurityKey(signer.Rsa) { KeyId = effectiveKeyId };
+        var credentials = new SigningCredentials(keyedSecurityKey, SecurityAlgorithms.RsaSha256);
 
         var now = timestampUtc.UtcDateTime;
         var descriptor = new SecurityTokenDescriptor
@@ -159,6 +156,11 @@ public sealed class TenantAuthSigner : ITenantAuthSigner, IDisposable
         try
         {
             rsa.ImportFromPem(pem.ToCharArray());
+            if (rsa.KeySize < 2048)
+            {
+                rsa.Dispose();
+                throw new TenantAuthConfigurationException("La clave RSA del tenant debe tener al menos 2048 bits.");
+            }
             var key = new RsaSecurityKey(rsa);
             var creds = new SigningCredentials(key, SecurityAlgorithms.RsaSha256);
             return new CachedRsaSigner(rsa, creds);
