@@ -153,6 +153,14 @@ builder.Services.AddMassTransit(x =>
         var rmqHost = string.IsNullOrWhiteSpace(rabbitOptions.Host) ? "localhost" : rabbitOptions.Host;
         var rmqUser = string.IsNullOrWhiteSpace(rabbitOptions.Username) ? "guest" : rabbitOptions.Username;
         var rmqPass = string.IsNullOrWhiteSpace(rabbitOptions.Password) ? "guest" : rabbitOptions.Password;
+
+        if (!builder.Environment.IsDevelopment() &&
+            string.Equals(rmqUser, "guest", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(rmqPass, "guest", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "Las credenciales por defecto de RabbitMQ ('guest'/'guest') están prohibidas fuera de Development.");
+        }
         var rmqVHost = rabbitOptions.VirtualHost;
         if (string.IsNullOrWhiteSpace(rmqVHost))
         {

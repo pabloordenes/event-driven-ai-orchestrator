@@ -2,6 +2,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -13,6 +14,8 @@ namespace Omro.Infrastructure.Security;
 
 public class OmroTokenService : IOmroTokenService, IDisposable
 {
+    private const int MinRsaKeyBits = 2048;
+
     private readonly OmroServiceAuthOptions _options;
     private readonly RSA _rsa;
     private readonly SigningCredentials _signingCredentials;
@@ -20,48 +23,58 @@ public class OmroTokenService : IOmroTokenService, IDisposable
     public OmroTokenService(
         IOptions<OmroServiceAuthOptions> options,
         ILogger<OmroTokenService> logger,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        IHostEnvironment? hostEnvironment = null)
     {
+        _ = configuration;
         _options = options.Value;
-        _rsa = RSA.Create(2048);
+        _rsa = RSA.Create(MinRsaKeyBits);
 
-        var pem = ResolvePrivateKeyPem(_options, configuration);
+        var pem = ResolvePrivateKeyPem(_options);
         if (!string.IsNullOrWhiteSpace(pem))
         {
-            _rsa.ImportFromPem(pem.Replace("\\n", "\n").ToCharArray());
+            try
+            {
+                _rsa.ImportFromPem(pem.Replace("\\n", "\n").ToCharArray());
+                if (_rsa.KeySize < MinRsaKeyBits)
+                {
+                    _rsa.Dispose();
+                    throw new InvalidOperationException($"La clave RSA de servicio debe tener al menos {MinRsaKeyBits} bits.");
+                }
+            }
+            catch (Exception)
+            {
+                _rsa.Dispose();
+                throw;
+            }
         }
         else
         {
+            if (hostEnvironment is not null && !hostEnvironment.IsDevelopment() && !_options.AllowEphemeralKey)
+            {
+                _rsa.Dispose();
+                throw new InvalidOperationException(
+                    "ServiceAuth:PrivateKeyContent o ServiceAuth:PrivateKeyPath es obligatorio fuera de Development. " +
+                    "No se permite clave RSA efímera en producción/staging.");
+            }
+
             logger.LogWarning(
-                "No se configuró ServiceAuth:PrivateKeyContent/PrivateKeyPath ni AiService:PrivateKeyContent/PrivateKeyPath. " +
+                "No se configuró ServiceAuth:PrivateKeyContent ni ServiceAuth:PrivateKeyPath. " +
                 "Se usará una clave RSA efímera en memoria para desarrollo/pruebas.");
         }
 
-        var securityKey = new RsaSecurityKey(_rsa);
+        var defaultKeyId = string.IsNullOrWhiteSpace(_options.KeyId) ? "omro-default-v1" : _options.KeyId.Trim();
+        var securityKey = new RsaSecurityKey(_rsa) { KeyId = defaultKeyId };
         _signingCredentials = new SigningCredentials(securityKey, SecurityAlgorithms.RsaSha256);
     }
 
-    private static string? ResolvePrivateKeyPem(OmroServiceAuthOptions options, IConfiguration? configuration)
+    private static string? ResolvePrivateKeyPem(OmroServiceAuthOptions options)
     {
         if (!string.IsNullOrWhiteSpace(options.PrivateKeyContent))
             return options.PrivateKeyContent;
 
         if (!string.IsNullOrWhiteSpace(options.PrivateKeyPath) && File.Exists(options.PrivateKeyPath))
             return File.ReadAllText(options.PrivateKeyPath);
-
-        var aiPrivateKeyContent = configuration?["AiService:PrivateKeyContent"];
-        if (!string.IsNullOrWhiteSpace(aiPrivateKeyContent))
-            return aiPrivateKeyContent;
-
-        var aiPrivateKeyPath = configuration?["AiService:PrivateKeyPath"];
-        if (!string.IsNullOrWhiteSpace(aiPrivateKeyPath) && File.Exists(aiPrivateKeyPath))
-            return File.ReadAllText(aiPrivateKeyPath);
-
-        if (File.Exists("/etc/secrets/dotnet-private.pem"))
-            return File.ReadAllText("/etc/secrets/dotnet-private.pem");
-
-        if (File.Exists("dotnet-private.pem"))
-            return File.ReadAllText("dotnet-private.pem");
 
         return null;
     }
@@ -92,6 +105,7 @@ public class OmroTokenService : IOmroTokenService, IDisposable
             ? (string.IsNullOrWhiteSpace(_options.Role) ? "omro_service" : _options.Role)
             : role.Trim();
         var now = (utcNow ?? DateTimeOffset.UtcNow).UtcDateTime;
+        var lifetimeSeconds = Math.Clamp(_options.TokenLifetimeSeconds <= 0 ? 300 : _options.TokenLifetimeSeconds, 30, 300);
 
         var claims = new List<Claim>
         {
@@ -118,7 +132,7 @@ public class OmroTokenService : IOmroTokenService, IDisposable
             Audience = audience.Trim(),
             NotBefore = now,
             IssuedAt = now,
-            Expires = now.AddMinutes(5),
+            Expires = now.AddSeconds(lifetimeSeconds),
             SigningCredentials = credentials
         };
 
